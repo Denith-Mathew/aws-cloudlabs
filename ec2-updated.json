@@ -1,0 +1,512 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "EC2 Infrastructure with VPC, Auto Scaling, Security, Apache + GNOME GUI + xRDP + CPU Based Auto Resize",
+
+  "Parameters": {
+    "KeyName": {
+      "Type": "AWS::EC2::KeyPair::KeyName",
+      "Description": "Existing EC2 KeyPair"
+    },
+    "MyIP": {
+      "Type": "String",
+      "Description": "Enter your IP in CIDR format e.g. 103.54.221.10/32  |  Use 0.0.0.0/0 to allow all",
+      "Default": "0.0.0.0/0",
+      "AllowedPattern": "^(\\d{1,3}\\.){3}\\d{1,3}/(\\d|[1-2]\\d|3[0-2])$",
+      "ConstraintDescription": "Must be valid CIDR format. Example: 103.54.221.10/32 or 0.0.0.0/0"
+    },
+    "RDPPassword": {
+      "Type": "String",
+      "NoEcho": true,
+      "Description": "Password must include uppercase, lowercase, number, and special character",
+      "MinLength": "8",
+      "AllowedPattern": "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@$!%*?&]).+$",
+      "ConstraintDescription": "Must contain uppercase, lowercase, number, and special character"
+    }
+  },
+
+  "Resources": {
+
+    "VPC": {
+      "Type": "AWS::EC2::VPC",
+      "Properties": {
+        "CidrBlock": "10.0.0.0/16",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [{ "Key": "Name", "Value": "MyVPC" }]
+      }
+    },
+
+    "InternetGateway": {
+      "Type": "AWS::EC2::InternetGateway"
+    },
+
+    "AttachGateway": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": { "Ref": "VPC" },
+        "InternetGatewayId": { "Ref": "InternetGateway" }
+      }
+    },
+
+    "PublicSubnet1": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": { "Ref": "VPC" },
+        "CidrBlock": "10.0.1.0/24",
+        "MapPublicIpOnLaunch": true,
+        "AvailabilityZone": {
+          "Fn::Select": ["0", { "Fn::GetAZs": "" }]
+        }
+      }
+    },
+
+    "PublicSubnet2": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": { "Ref": "VPC" },
+        "CidrBlock": "10.0.2.0/24",
+        "MapPublicIpOnLaunch": true,
+        "AvailabilityZone": {
+          "Fn::Select": ["1", { "Fn::GetAZs": "" }]
+        }
+      }
+    },
+
+    "RouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": { "Ref": "VPC" }
+      }
+    },
+
+    "DefaultRoute": {
+      "Type": "AWS::EC2::Route",
+      "DependsOn": "AttachGateway",
+      "Properties": {
+        "RouteTableId": { "Ref": "RouteTable" },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": { "Ref": "InternetGateway" }
+      }
+    },
+
+    "Subnet1RouteAssoc": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": { "Ref": "PublicSubnet1" },
+        "RouteTableId": { "Ref": "RouteTable" }
+      }
+    },
+
+    "Subnet2RouteAssoc": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": { "Ref": "PublicSubnet2" },
+        "RouteTableId": { "Ref": "RouteTable" }
+      }
+    },
+
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "VpcId": { "Ref": "VPC" },
+        "GroupDescription": "Allow HTTP, HTTPS, SSH and RDP",
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 22,
+            "ToPort": 22,
+            "CidrIp": { "Ref": "MyIP" }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 3389,
+            "ToPort": 3389,
+            "CidrIp": { "Ref": "MyIP" }
+          }
+        ]
+      }
+    },
+
+    "EC2Instance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "InstanceType": "c7i-flex.large",
+        "ImageId": {
+          "Fn::Sub": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+        },
+        "KeyName": { "Ref": "KeyName" },
+        "SubnetId": { "Ref": "PublicSubnet1" },
+        "SecurityGroupIds": [{ "Ref": "SecurityGroup" }],
+        "DisableApiTermination": true,
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Join": [
+              "",
+              [
+                "#!/bin/bash\n",
+                "exec > /var/log/userdata.log 2>&1\n",
+                "dnf update -y\n",
+                "dnf install -y httpd\n",
+                "systemctl start httpd\n",
+                "systemctl enable httpd\n",
+                "echo '<h1>Cloud Lab Apache Server</h1>' > /var/www/html/index.html\n",
+                "dnf groupinstall -y 'Desktop'\n",
+                "systemctl set-default graphical.target\n",
+                "rpm --import https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9\n",
+                "dnf install -y xrdp ",
+                "--repofrompath=epel,https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/ ",
+                "--allowerasing --nogpgcheck\n",
+                "systemctl enable xrdp\n",
+                "systemctl start xrdp\n",
+                "dnf install -y firewalld\n",
+                "systemctl enable firewalld\n",
+                "systemctl start firewalld\n",
+                "firewall-cmd --permanent --add-port=3389/tcp\n",
+                "firewall-cmd --permanent --add-port=22/tcp\n",
+                "firewall-cmd --permanent --add-port=80/tcp\n",
+                "firewall-cmd --reload\n",
+                "echo 'gnome-session' > /home/ec2-user/.Xclients\n",
+                "chmod +x /home/ec2-user/.Xclients\n",
+                "chown ec2-user:ec2-user /home/ec2-user/.Xclients\n",
+                "echo 'ec2-user:", { "Ref": "RDPPassword" }, "' | chpasswd\n",
+                "openssl req -x509 -nodes -days 365 -newkey rsa:2048 ",
+                "-keyout /etc/xrdp/key.pem ",
+                "-out /etc/xrdp/cert.pem ",
+                "-subj '/C=US/ST=State/L=City/O=Org/CN=localhost'\n",
+                "sed -i 's|certificate=|certificate=/etc/xrdp/cert.pem|' /etc/xrdp/xrdp.ini\n",
+                "sed -i 's|key_file=|key_file=/etc/xrdp/key.pem|' /etc/xrdp/xrdp.ini\n",
+                "sed -i 's|security_layer=negotiate|security_layer=tls|' /etc/xrdp/xrdp.ini\n",
+                "systemctl restart xrdp\n",
+                "echo 'GNOME + xRDP Setup Complete' >> /var/log/userdata.log\n"
+              ]
+            ]
+          }
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "VolumeSize": 20,
+              "VolumeType": "gp3"
+            }
+          }
+        ]
+      }
+    },
+
+    "LambdaExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "LambdaEC2ResizeRole",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "EC2ResizePolicy",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:StopInstances",
+                    "ec2:StartInstances",
+                    "ec2:ModifyInstanceAttribute",
+                    "ec2:ModifyVolume",
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeVolumes",
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+
+    "ScaleUpLambda": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": "EC2ScaleUpFunction",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Role": { "Fn::GetAtt": ["LambdaExecutionRole", "Arn"] },
+        "Timeout": 300,
+        "Environment": {
+          "Variables": {
+            "INSTANCE_ID": { "Ref": "EC2Instance" },
+            "NEW_INSTANCE_TYPE": "t3.medium",
+            "NEW_VOLUME_SIZE": "40"
+          }
+        },
+        "Code": {
+          "ZipFile": {
+            "Fn::Join": [
+              "\n",
+              [
+                "import boto3",
+                "import os",
+                "",
+                "def handler(event, context):",
+                "    ec2 = boto3.client('ec2')",
+                "    instance_id = os.environ['INSTANCE_ID']",
+                "    new_type = os.environ['NEW_INSTANCE_TYPE']",
+                "    new_size = int(os.environ['NEW_VOLUME_SIZE'])",
+                "",
+                "    print(f'CPU HIGH - Scaling UP instance {instance_id} to {new_type}')",
+                "",
+                "    # Stop instance",
+                "    ec2.stop_instances(InstanceIds=[instance_id])",
+                "    waiter = ec2.get_waiter('instance_stopped')",
+                "    waiter.wait(InstanceIds=[instance_id])",
+                "    print('Instance stopped')",
+                "",
+                "    # Change to bigger instance type",
+                "    ec2.modify_instance_attribute(",
+                "        InstanceId=instance_id,",
+                "        InstanceType={'Value': new_type}",
+                "    )",
+                "    print(f'Instance type changed to {new_type}')",
+                "",
+                "    # Increase volume size",
+                "    response = ec2.describe_instances(InstanceIds=[instance_id])",
+                "    volume_id = response['Reservations'][0]['Instances'][0]['BlockDeviceMappings'][0]['Ebs']['VolumeId']",
+                "    ec2.modify_volume(VolumeId=volume_id, Size=new_size)",
+                "    print(f'Volume increased to {new_size}GB')",
+                "",
+                "    # Start instance",
+                "    ec2.start_instances(InstanceIds=[instance_id])",
+                "    waiter = ec2.get_waiter('instance_running')",
+                "    waiter.wait(InstanceIds=[instance_id])",
+                "    print('Instance started - Scale UP complete')",
+                "",
+                "    return {'statusCode': 200, 'body': f'Scaled UP to {new_type} with {new_size}GB'}"
+              ]
+            ]
+          }
+        }
+      }
+    },
+
+    "ScaleDownLambda": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": "EC2ScaleDownFunction",
+        "Runtime": "python3.12",
+        "Handler": "index.handler",
+        "Role": { "Fn::GetAtt": ["LambdaExecutionRole", "Arn"] },
+        "Timeout": 300,
+        "Environment": {
+          "Variables": {
+            "INSTANCE_ID": { "Ref": "EC2Instance" },
+            "NEW_INSTANCE_TYPE": "t2.small",
+            "NEW_VOLUME_SIZE": "20"
+          }
+        },
+        "Code": {
+          "ZipFile": {
+            "Fn::Join": [
+              "\n",
+              [
+                "import boto3",
+                "import os",
+                "",
+                "def handler(event, context):",
+                "    ec2 = boto3.client('ec2')",
+                "    instance_id = os.environ['INSTANCE_ID']",
+                "    new_type = os.environ['NEW_INSTANCE_TYPE']",
+                "",
+                "    print(f'CPU LOW - Scaling DOWN instance {instance_id} to {new_type}')",
+                "",
+                "    # Stop instance",
+                "    ec2.stop_instances(InstanceIds=[instance_id])",
+                "    waiter = ec2.get_waiter('instance_stopped')",
+                "    waiter.wait(InstanceIds=[instance_id])",
+                "    print('Instance stopped')",
+                "",
+                "    # Change to smaller instance type",
+                "    ec2.modify_instance_attribute(",
+                "        InstanceId=instance_id,",
+                "        InstanceType={'Value': new_type}",
+                "    )",
+                "    print(f'Instance type changed to {new_type}')",
+                "",
+                "    # Start instance",
+                "    ec2.start_instances(InstanceIds=[instance_id])",
+                "    waiter = ec2.get_waiter('instance_running')",
+                "    waiter.wait(InstanceIds=[instance_id])",
+                "    print('Instance started - Scale DOWN complete')",
+                "",
+                "    return {'statusCode': 200, 'body': f'Scaled DOWN to {new_type}'}"
+              ]
+            ]
+          }
+        }
+      }
+    },
+
+    "ScaleUpLambdaPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": { "Ref": "ScaleUpLambda" },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "lambda.alarms.cloudwatch.amazonaws.com"
+      }
+    },
+
+    "ScaleDownLambdaPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": { "Ref": "ScaleDownLambda" },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "lambda.alarms.cloudwatch.amazonaws.com"
+      }
+    },
+
+    "CPUHighAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "CPU-High-ScaleUp",
+        "AlarmDescription": "CPU above 80% - Scale UP instance",
+        "MetricName": "CPUUtilization",
+        "Namespace": "AWS/EC2",
+        "Statistic": "Average",
+        "Period": 300,
+        "EvaluationPeriods": 2,
+        "Threshold": 80,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "Dimensions": [
+          {
+            "Name": "InstanceId",
+            "Value": { "Ref": "EC2Instance" }
+          }
+        ],
+        "AlarmActions": [
+          { "Fn::GetAtt": ["ScaleUpLambda", "Arn"] }
+        ]
+      }
+    },
+
+    "CPULowAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "AlarmName": "CPU-Low-ScaleDown",
+        "AlarmDescription": "CPU below 20% - Scale DOWN instance",
+        "MetricName": "CPUUtilization",
+        "Namespace": "AWS/EC2",
+        "Statistic": "Average",
+        "Period": 300,
+        "EvaluationPeriods": 2,
+        "Threshold": 20,
+        "ComparisonOperator": "LessThanThreshold",
+        "Dimensions": [
+          {
+            "Name": "InstanceId",
+            "Value": { "Ref": "EC2Instance" }
+          }
+        ],
+        "AlarmActions": [
+          { "Fn::GetAtt": ["ScaleDownLambda", "Arn"] }
+        ]
+      }
+    },
+
+    "LaunchTemplate": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "InstanceType": "c7i-flex.large",
+          "ImageId": {
+            "Fn::Sub": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+          },
+          "SecurityGroupIds": [{ "Ref": "SecurityGroup" }]
+        }
+      }
+    },
+
+    "AutoScalingGroup": {
+      "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "Properties": {
+        "MinSize": "1",
+        "MaxSize": "2",
+        "DesiredCapacity": "1",
+        "HealthCheckType": "EC2",
+        "HealthCheckGracePeriod": 300,
+        "VPCZoneIdentifier": [
+          { "Ref": "PublicSubnet1" },
+          { "Ref": "PublicSubnet2" }
+        ],
+        "LaunchTemplate": {
+          "LaunchTemplateId": { "Ref": "LaunchTemplate" },
+          "Version": { "Fn::GetAtt": ["LaunchTemplate", "LatestVersionNumber"] }
+        },
+        "MetricsCollection": [
+          {
+            "Granularity": "1Minute",
+            "Metrics": [
+              "GroupMinSize",
+              "GroupMaxSize",
+              "GroupDesiredCapacity",
+              "GroupInServiceInstances",
+              "GroupTotalInstances"
+            ]
+          }
+        ]
+      }
+    }
+
+  },
+
+  "Outputs": {
+    "PublicIP": {
+      "Description": "Public IP of EC2 Instance",
+      "Value": { "Fn::GetAtt": ["EC2Instance", "PublicIp"] }
+    },
+    "RDPConnection": {
+      "Description": "RDP Connection Address",
+      "Value": {
+        "Fn::Join": ["", ["rdp://", { "Fn::GetAtt": ["EC2Instance", "PublicIp"] }, ":3389"]]
+      }
+    },
+    "WebURL": {
+      "Description": "Apache Web Server URL",
+      "Value": {
+        "Fn::Join": ["", ["http://", { "Fn::GetAtt": ["EC2Instance", "PublicIp"] }]]
+      }
+    },
+    "ScaleUpFunction": {
+      "Description": "Lambda function that scales UP the instance",
+      "Value": { "Ref": "ScaleUpLambda" }
+    },
+    "ScaleDownFunction": {
+      "Description": "Lambda function that scales DOWN the instance",
+      "Value": { "Ref": "ScaleDownLambda" }
+    }
+  }
+}
