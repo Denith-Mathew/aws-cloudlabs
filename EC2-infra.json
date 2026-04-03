@@ -142,7 +142,7 @@
     "EC2Instance": {
       "Type": "AWS::EC2::Instance",
       "Properties": {
-        "InstanceType": "c7i-flex.large",
+        "InstanceType": "t3.medium",
         "ImageId": {
           "Fn::Sub": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
         },
@@ -236,7 +236,7 @@
       "Type": "AWS::EC2::LaunchTemplate",
       "Properties": {
         "LaunchTemplateData": {
-          "InstanceType": "c7i-flex.large",
+          "InstanceType": "t3.medium",
           "ImageId": {
             "Fn::Sub": "resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
           },
